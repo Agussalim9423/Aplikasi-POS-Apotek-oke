@@ -131,17 +131,27 @@ function PenjualanTab() {
       if (range.to) query = query.lte('sale_date', new Date(range.to + 'T23:59:59').toISOString());
       if (saleTypeFilter !== 'all') query = query.eq('sale_type', saleTypeFilter);
 
-      const salesRes = await query;
-      if (salesRes.error) throw salesRes.error;
+      // Ambil transaksi bertahap agar URL query tidak terlalu panjang pada
+      // database dengan banyak transaksi (terutama saat filter bulanan/tahunan).
+      const rawSales: Sale[] = [];
+      const pageSize = 400;
+      for (let offset = 0; ; offset += pageSize) {
+        const pageRes = await query.range(offset, offset + pageSize - 1);
+        if (pageRes.error) throw pageRes.error;
+        const page = (pageRes.data ?? []) as Sale[];
+        rawSales.push(...page);
+        if (page.length < pageSize) break;
+      }
 
-      const rawSales = (salesRes.data ?? []) as Sale[];
-      const doctorIds = Array.from(new Set(rawSales.map(s => s.doctor_id).filter(Boolean)));
-      let doctorMap = new Map<string, { name: string }>();
-
-      if (doctorIds.length > 0) {
-        const doctorsRes = await tenantFrom('doctors').select('id, name').in('id', doctorIds);
+      const doctorIds = Array.from(new Set(rawSales.map(s => s.doctor_id).filter(Boolean))) as string[];
+      const doctorMap = new Map<string, { name: string }>();
+      for (let i = 0; i < doctorIds.length; i += 100) {
+        const chunk = doctorIds.slice(i, i + 100);
+        const doctorsRes = await tenantFrom('doctors').select('id, name').in('id', chunk);
         if (doctorsRes.error) throw doctorsRes.error;
-        doctorMap = new Map((doctorsRes.data ?? []).map((d: { id: string; name: string }) => [d.id, { name: d.name }]));
+        for (const doctor of doctorsRes.data ?? []) {
+          doctorMap.set(doctor.id, { name: doctor.name });
+        }
       }
 
       const normalizedSales = rawSales.map(s => ({
@@ -151,12 +161,18 @@ function PenjualanTab() {
       }));
       setSales(normalizedSales as any);
 
+      // Batasi jumlah ID per request agar tidak terkena batas panjang URL/API.
       const saleIds = rawSales.map(s => s.id);
-      const itemsRes = saleIds.length > 0
-        ? await tenantFrom('sale_items').select('sale_id, medicine_name, quantity, total_price, cost_price').in('sale_id', saleIds)
-        : { data: [], error: null };
-
-      if (itemsRes.error) throw itemsRes.error;
+      const allItems: Array<{ sale_id: string; medicine_name: string | null; quantity: number; total_price: number; cost_price: number }> = [];
+      for (let i = 0; i < saleIds.length; i += 100) {
+        const chunk = saleIds.slice(i, i + 100);
+        const itemsRes = await tenantFrom('sale_items')
+          .select('sale_id, medicine_name, quantity, total_price, cost_price')
+          .in('sale_id', chunk);
+        if (itemsRes.error) throw itemsRes.error;
+        allItems.push(...((itemsRes.data ?? []) as typeof allItems));
+      }
+      const itemsRes = { data: allItems, error: null };
 
       const items = (itemsRes.data ?? []) as Array<{
         sale_id: string;
@@ -192,7 +208,7 @@ function PenjualanTab() {
       setSales([]);
       setTopMedicines([]);
       setReportHpp(0);
-      setLoadError(error instanceof Error ? error.message : 'Gagal memuat laporan.');
+      setLoadError(error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String((error as { message: unknown }).message) : 'Gagal memuat laporan.'));
     } finally {
       setLoading(false);
     }
