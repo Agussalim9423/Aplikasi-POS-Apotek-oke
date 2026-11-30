@@ -101,7 +101,7 @@ function PenjualanTab() {
   const [deleteTarget, setDeleteTarget] = useState<(Sale & { sale_items: SaleItem[] | null; patients: { name: string } | null; doctors: { name: string } | null }) | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [topMedicines, setTopMedicines] = useState<{ name: string; total_qty: number; total_revenue: number; unit: string }[]>([]);
-  const [reportHpp, setReportHpp] = useState(0);
+  const [reportHppBySale, setReportHppBySale] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState('');
   const [pharmacyIdentity, setPharmacyIdentity] = useState({
     name: profile?.tenant?.name ?? 'Apotek',
@@ -187,10 +187,12 @@ function PenjualanTab() {
         cost_price: number;
       }>;
 
-      setReportHpp(items.reduce(
-        (sum, item) => sum + Number(item.cost_price || 0) * Number(item.quantity || 0),
-        0
-      ));
+      const hppBySale: Record<string, number> = {};
+      for (const item of items) {
+        hppBySale[item.sale_id] = (hppBySale[item.sale_id] ?? 0)
+          + Number(item.cost_price || 0) * Number(item.quantity || 0);
+      }
+      setReportHppBySale(hppBySale);
 
       const medMap = new Map<string, { name: string; total_qty: number; total_revenue: number; unit: string }>();
       for (const item of items) {
@@ -212,7 +214,7 @@ function PenjualanTab() {
       console.error('Gagal memuat laporan penjualan:', error);
       setSales([]);
       setTopMedicines([]);
-      setReportHpp(0);
+      setReportHppBySale({});
       setLoadError(error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String((error as { message: unknown }).message) : 'Gagal memuat laporan.'));
     } finally {
       setLoading(false);
@@ -230,6 +232,7 @@ function PenjualanTab() {
   const totalRevenue = filtered.reduce((s, r) => s + r.total, 0);
   const totalTransactions = filtered.length;
   const avgTransaction = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
+  const reportHpp = filtered.reduce((sum, sale) => sum + (reportHppBySale[sale.id] ?? 0), 0);
   const netProfit = totalRevenue - reportHpp;
 
   async function viewDetail(id: string) {
