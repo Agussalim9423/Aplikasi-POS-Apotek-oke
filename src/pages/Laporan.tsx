@@ -38,6 +38,15 @@ async function fetchSaleItemsForSales<T>(saleIds: string[], columns = '*'): Prom
   return rows;
 }
 
+
+function dateBoundaryIso(date: string, endOfDay = false): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const boundary = endOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999)
+    : new Date(year, month - 1, day, 0, 0, 0, 0);
+  return boundary.toISOString();
+}
+
 const EXPENSE_CATEGORIES = [
   { value: 'Listrik', icon: Zap, color: 'text-yellow-600 bg-yellow-50' },
   { value: 'Gaji', icon: Users, color: 'text-blue-600 bg-blue-50' },
@@ -152,8 +161,8 @@ function PenjualanTab() {
       const range = getPeriodDates();
       const rawSales = await fetchAllPages<Sale>((from, to) => {
         let query = tenantFrom('sales').select('*').order('sale_date', { ascending: false });
-        if (range.from) query = query.gte('sale_date', new Date(range.from).toISOString());
-        if (range.to) query = query.lte('sale_date', new Date(range.to + 'T23:59:59').toISOString());
+        if (range.from) query = query.gte('sale_date', dateBoundaryIso(range.from));
+        if (range.to) query = query.lte('sale_date', dateBoundaryIso(range.to, true));
         if (saleTypeFilter !== 'all') query = query.eq('sale_type', saleTypeFilter);
         return query.range(from, to);
       });
@@ -481,8 +490,8 @@ function KeuntunganTab() {
     if (!from || !to) { setLoading(false); return; }
 
     try {
-      const fromIso = new Date(from).toISOString();
-      const toIso = new Date(to + 'T23:59:59').toISOString();
+      const fromIso = dateBoundaryIso(from);
+      const toIso = dateBoundaryIso(to, true);
 
       const salesData = await fetchAllPages<Sale>((pageFrom, pageTo) =>
         tenantFrom('sales').select('*')
@@ -511,10 +520,10 @@ function KeuntunganTab() {
     }
   }
 
-  const totalRevenue = sales.reduce((s, r) => s + r.total, 0);
-  const totalHPP = saleItems.reduce((s, i) => s + (i.cost_price || 0) * i.quantity, 0);
+  const totalRevenue = sales.reduce((sum, sale) => sum + Number(sale.total ?? 0), 0);
+  const totalHPP = saleItems.reduce((sum, item) => sum + Number(item.cost_price ?? 0) * Number(item.quantity ?? 0), 0);
   const grossProfit = totalRevenue - totalHPP;
-  const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+  const totalExpenses = expenses.reduce((sum, expense) => sum + Number(expense.amount ?? 0), 0);
   const netProfit = grossProfit - totalExpenses;
 
   // Chart data: daily profit
@@ -522,7 +531,7 @@ function KeuntunganTab() {
   for (const s of sales) {
     const d = s.sale_date.split('T')[0];
     const e = dailyMap.get(d) ?? { revenue: 0, hpp: 0, expense: 0 };
-    e.revenue += s.total;
+    e.revenue += Number(s.total ?? 0);
     dailyMap.set(d, e);
   }
   for (const i of saleItems) {
@@ -530,13 +539,13 @@ function KeuntunganTab() {
     if (!sale) continue;
     const d = sale.sale_date.split('T')[0];
     const e = dailyMap.get(d) ?? { revenue: 0, hpp: 0, expense: 0 };
-    e.hpp += (i.cost_price || 0) * i.quantity;
+    e.hpp += Number(i.cost_price ?? 0) * Number(i.quantity ?? 0);
     dailyMap.set(d, e);
   }
   for (const exp of expenses) {
     const d = exp.expense_date;
     const e = dailyMap.get(d) ?? { revenue: 0, hpp: 0, expense: 0 };
-    e.expense += exp.amount;
+    e.expense += Number(exp.amount ?? 0);
     dailyMap.set(d, e);
   }
   const dailyData = Array.from(dailyMap.entries()).sort((a, b) => a[0].localeCompare(b[0])).slice(-30);
