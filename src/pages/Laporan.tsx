@@ -39,6 +39,13 @@ async function fetchSaleItemsForSales<T>(saleIds: string[], columns = '*'): Prom
 }
 
 
+function localDateKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 function dateBoundaryIso(date: string, endOfDay = false): string {
   const [year, month, day] = date.split('-').map(Number);
   const boundary = endOfDay
@@ -142,12 +149,12 @@ function PenjualanTab() {
 
   function getPeriodDates(): { from: string; to: string } {
     const now = new Date();
-    const today = now.toISOString().split('T')[0];
+    const today = localDateKey(now);
     if (period === 'daily') return { from: dateFrom || today, to: dateFrom || today };
     if (period === 'weekly') {
       const start = new Date(now);
       start.setDate(now.getDate() - now.getDay() + 1);
-      return { from: start.toISOString().split('T')[0], to: today };
+      return { from: localDateKey(start), to: today };
     }
     if (period === 'yearly') return { from: `${now.getFullYear()}-01-01`, to: `${now.getFullYear()}-12-31` };
     if (period === 'custom') return { from: dateFrom, to: dateTo };
@@ -472,12 +479,12 @@ function KeuntunganTab() {
   function getRange(): { from: string; to: string } {
     const now = new Date();
     if (range === 'today') {
-      const d = now.toISOString().split('T')[0];
+      const d = localDateKey(now);
       return { from: d, to: d };
     }
     if (range === 'month') {
-      const from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-      const to = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
+      const from = localDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
+      const to = localDateKey(new Date(now.getFullYear(), now.getMonth() + 1, 0));
       return { from, to };
     }
     return { from: dateFrom, to: dateTo };
