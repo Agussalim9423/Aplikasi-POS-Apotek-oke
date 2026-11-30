@@ -14,6 +14,30 @@ const SALE_TYPE_LABELS: Record<SaleTypeFilter, string> = {
   all: 'Gabungan (Semua)', regular: 'Penjualan Umum', prescription: 'Penjualan Resep', doctor: 'Penjualan Dokter',
 };
 
+async function fetchAllPages<T>(buildQuery: (from: number, to: number) => any, pageSize = 500): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const result = await buildQuery(offset, offset + pageSize - 1);
+    if (result.error) throw result.error;
+    const page = (result.data ?? []) as T[];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return rows;
+}
+
+async function fetchSaleItemsForSales<T>(saleIds: string[], columns = '*'): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < saleIds.length; i += 40) {
+    const ids = saleIds.slice(i, i + 40);
+    const chunkRows = await fetchAllPages<T>((from, to) =>
+      tenantFrom('sale_items').select(columns).in('sale_id', ids).range(from, to)
+    );
+    rows.push(...chunkRows);
+  }
+  return rows;
+}
+
 const EXPENSE_CATEGORIES = [
   { value: 'Listrik', icon: Zap, color: 'text-yellow-600 bg-yellow-50' },
   { value: 'Gaji', icon: Users, color: 'text-blue-600 bg-blue-50' },
@@ -126,23 +150,13 @@ function PenjualanTab() {
     setLoadError('');
     try {
       const range = getPeriodDates();
-      let query = tenantFrom('sales').select('*').order('sale_date', { ascending: false });
-      if (range.from) query = query.gte('sale_date', new Date(range.from).toISOString());
-      if (range.to) query = query.lte('sale_date', new Date(range.to + 'T23:59:59').toISOString());
-      if (saleTypeFilter !== 'all') query = query.eq('sale_type', saleTypeFilter);
-
-      // Ambil transaksi bertahap agar URL query tidak terlalu panjang pada
-      // database dengan banyak transaksi (terutama saat filter bulanan/tahunan).
-      const rawSales: Sale[] = [];
-      const pageSize = 400;
-      for (let offset = 0; ; offset += pageSize) {
-        const pageRes = await query.range(offset, offset + pageSize - 1);
-        if (pageRes.error) throw pageRes.error;
-        const page = (pageRes.data ?? []) as Sale[];
-        rawSales.push(...page);
-        if (page.length < pageSize) break;
-      }
-
+      const rawSales = await fetchAllPages<Sale>((from, to) => {
+        let query = tenantFrom('sales').select('*').order('sale_date', { ascending: false });
+        if (range.from) query = query.gte('sale_date', new Date(range.from).toISOString());
+        if (range.to) query = query.lte('sale_date', new Date(range.to + 'T23:59:59').toISOString());
+        if (saleTypeFilter !== 'all') query = query.eq('sale_type', saleTypeFilter);
+        return query.range(from, to);
+      });
       const doctorIds = Array.from(new Set(rawSales.map(s => s.doctor_id).filter(Boolean))) as string[];
       const doctorMap = new Map<string, { name: string }>();
       for (let i = 0; i < doctorIds.length; i += 100) {
@@ -161,20 +175,11 @@ function PenjualanTab() {
       }));
       setSales(normalizedSales as any);
 
-      // Batasi jumlah ID per request agar tidak terkena batas panjang URL/API.
       const saleIds = rawSales.map(s => s.id);
-      const allItems: Array<{ sale_id: string; medicine_name: string | null; quantity: number; total_price: number; cost_price: number }> = [];
-      for (let i = 0; i < saleIds.length; i += 100) {
-        const chunk = saleIds.slice(i, i + 100);
-        const itemsRes = await tenantFrom('sale_items')
-          .select('sale_id, medicine_name, quantity, total_price, cost_price')
-          .in('sale_id', chunk);
-        if (itemsRes.error) throw itemsRes.error;
-        allItems.push(...((itemsRes.data ?? []) as typeof allItems));
-      }
-      const itemsRes = { data: allItems, error: null };
-
-      const items = (itemsRes.data ?? []) as Array<{
+      const allItems = await fetchSaleItemsForSales<{
+        sale_id: string; medicine_name: string | null; quantity: number; total_price: number; cost_price: number;
+      }>(saleIds, 'sale_id, medicine_name, quantity, total_price, cost_price');
+      const items = allItems as Array<{
         sale_id: string;
         medicine_name: string | null;
         quantity: number;
@@ -442,6 +447,7 @@ function KeuntunganTab() {
   const [saleItems, setSaleItems] = useState<SaleItem[]>([]);
   const [expenses, setExpenses] = useState<OperationalExpense[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [editingExpense, setEditingExpense] = useState<OperationalExpense | null>(null);
   const [expenseCategory, setExpenseCategory] = useState('Lainnya');
@@ -467,6 +473,7 @@ function KeuntunganTab() {
 
   async function load() {
     setLoading(true);
+    setLoadError('');
     const { from, to } = getRange();
     if (!from || !to) { setLoading(false); return; }
 
@@ -474,28 +481,25 @@ function KeuntunganTab() {
       const fromIso = new Date(from).toISOString();
       const toIso = new Date(to + 'T23:59:59').toISOString();
 
-      const [salesRes, expRes] = await Promise.all([
-        tenantFrom('sales').select('*').gte('sale_date', fromIso).lte('sale_date', toIso),
-        tenantFrom('operational_expenses').select('*').gte('expense_date', from).lte('expense_date', to).order('expense_date', { ascending: false }),
-      ]);
-
-      if (salesRes.error) throw salesRes.error;
-      if (expRes.error) throw expRes.error;
-
-      const salesData = (salesRes.data as Sale[] | null) ?? [];
+      const salesData = await fetchAllPages<Sale>((pageFrom, pageTo) =>
+        tenantFrom('sales').select('*')
+          .gte('sale_date', fromIso).lte('sale_date', toIso)
+          .order('sale_date', { ascending: true }).range(pageFrom, pageTo)
+      );
+      const expensesData = await fetchAllPages<OperationalExpense>((pageFrom, pageTo) =>
+        tenantFrom('operational_expenses').select('*')
+          .gte('expense_date', from).lte('expense_date', to)
+          .order('expense_date', { ascending: false }).range(pageFrom, pageTo)
+      );
       const saleIds = salesData.map(s => s.id);
-
-      const itemsRes = saleIds.length > 0
-        ? await tenantFrom('sale_items').select('*').in('sale_id', saleIds)
-        : { data: [], error: null };
-
-      if (itemsRes.error) throw itemsRes.error;
+      const itemsData = await fetchSaleItemsForSales<SaleItem>(saleIds);
 
       setSales(salesData);
-      setSaleItems((itemsRes.data as SaleItem[] | null) ?? []);
-      setExpenses((expRes.data as OperationalExpense[] | null) ?? []);
+      setSaleItems(itemsData);
+      setExpenses(expensesData);
     } catch (error) {
       console.error('Gagal memuat laporan keuntungan:', error);
+      setLoadError(error instanceof Error ? error.message : (error && typeof error === 'object' && 'message' in error ? String((error as { message: unknown }).message) : 'Gagal memuat laporan keuntungan.'));
       setSales([]);
       setSaleItems([]);
       setExpenses([]);
@@ -573,6 +577,14 @@ function KeuntunganTab() {
   }
 
   if (loading) return <div className="flex items-center justify-center h-full"><div className="animate-spin w-8 h-8 border-4 border-teal-500 border-t-transparent rounded-full" /></div>;
+  if (loadError) return (
+    <div className="bg-white rounded-2xl border border-red-100 shadow-sm p-8 text-center">
+      <AlertTriangle className="mx-auto text-red-500" size={32} />
+      <h3 className="mt-3 font-bold text-gray-800">Laporan keuntungan tidak dapat dimuat</h3>
+      <p className="mt-2 text-sm text-gray-500">{loadError}</p>
+      <button onClick={load} className="mt-4 bg-teal-500 hover:bg-teal-600 text-white px-4 py-2.5 rounded-xl text-sm font-semibold">Coba Lagi</button>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
